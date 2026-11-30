@@ -53,6 +53,12 @@ Inspired by the product feel of [SmoothScroll](https://smoothscroll.net/) (setti
 
 Open `test/scroll-demo.html` after loading the extension to compare page + nested overflow wheel feel and Contents `#hash` links. Use `test/media-slider-wheel-fixture.html` to confirm wheel over range / ARIA slider / fake YouTube volume·progress does not steal the event. Use `test/shorts-reels-snap-fixture.html` to confirm wheel/keys on a fake Shorts/Reels snap surface are not `preventDefault`’d.
 
+### Page zoom feel (Chrome / Edge)
+
+Browser page zoom changes `devicePixelRatio`. v1.3.7 applies Herf pulse deltas in **device-pixel** steps (float impulse + remainder) so wheel animation stays smooth when zoomed out—not only at 100%.
+
+Manual check on `test/scroll-demo.html` (and a long marketing page): set zoom to **67% / 80% / 90% / 100% / 125%** (`Ctrl`+`+`/`-` or the zoom menu). Wheel notches should feel equally smooth (no jagged/steppy pulse) at every level; nested overflow and `#hash` jumps should still land cleanly. Also spot-check modal scroll, media slider bypass, Shorts/Reels native bypass, and middle-click autoscroll so those paths did not regress.
+
 ## Project layout
 
 ```
