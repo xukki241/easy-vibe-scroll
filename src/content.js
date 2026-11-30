@@ -54,9 +54,13 @@
   let reelsDialogCacheEl = null;
   let reelsDialogCacheAt = 0;
   let reelsDialogCacheHit = false;
+  // Sub-device-pixel CSS remainder carried across rAF frames (zoom / DPR aware).
+  let scrollRemainderX = 0;
+  let scrollRemainderY = 0;
   const MAX_QUE = 4;
   const OVERFLOW_CACHE_MS = 320;
   const REELS_DIALOG_CACHE_MS = 500;
+  const DPR_EPS = 1e-6;
 
   const KEY = {
     left: 37,
@@ -168,6 +172,7 @@
       direction.y = y;
       que = [];
       lastScroll = 0;
+      clearScrollRemainder();
     }
   }
 
@@ -478,9 +483,71 @@
     if (dy) elem.scrollTop += dy;
   }
 
+  function clearScrollRemainder() {
+    scrollRemainderX = 0;
+    scrollRemainderY = 0;
+  }
+
+  /**
+   * Consume whole device pixels from a CSS-pixel remainder.
+   * Page zoom changes devicePixelRatio; at zoom < 100% one CSS pixel is often
+   * < one device pixel, so integer CSS scrollBy frames quantize badly (0 / 2
+   * device-px bunches). Aligning to 1/dpr CSS steps keeps compositor updates
+   * steady without special-casing zoom percentages.
+   * @param {number} remainder
+   * @param {number} dpr
+   * @returns {{ applied: number, remainder: number }}
+   */
+  function takeDevicePixelDelta(remainder, dpr) {
+    if (!remainder) return { applied: 0, remainder: 0 };
+    const dev = remainder * dpr;
+    const whole =
+      dev >= 0 ? Math.floor(dev + DPR_EPS) : Math.ceil(dev - DPR_EPS);
+    if (!whole) return { applied: 0, remainder };
+    const applied = whole / dpr;
+    return { applied, remainder: remainder - applied };
+  }
+
+  /**
+   * Apply float impulse deltas, flushing only whole device-pixel CSS steps and
+   * carrying the sub-pixel remainder to the next frame (or flushScrollRemainder).
+   */
+  function applyScrollSmooth(elem, dx, dy) {
+    if (!dx && !dy) return;
+    scrollRemainderX += dx;
+    scrollRemainderY += dy;
+
+    const dpr = window.devicePixelRatio || 1;
+    if (!(dpr > 0) || !Number.isFinite(dpr)) {
+      const ax = scrollRemainderX;
+      const ay = scrollRemainderY;
+      clearScrollRemainder();
+      applyScroll(elem, ax, ay);
+      return;
+    }
+
+    const xOut = takeDevicePixelDelta(scrollRemainderX, dpr);
+    const yOut = takeDevicePixelDelta(scrollRemainderY, dpr);
+    scrollRemainderX = xOut.remainder;
+    scrollRemainderY = yOut.remainder;
+    if (xOut.applied || yOut.applied) {
+      applyScroll(elem, xOut.applied, yOut.applied);
+    }
+  }
+
+  /** Flush leftover sub-device-pixel CSS so the impulse lands fully. */
+  function flushScrollRemainder(elem) {
+    if (!scrollRemainderX && !scrollRemainderY) return;
+    const ax = scrollRemainderX;
+    const ay = scrollRemainderY;
+    clearScrollRemainder();
+    applyScroll(elem, ax, ay);
+  }
+
   function cancelAnimation() {
     que = [];
     animGen += 1;
+    clearScrollRemainder();
     if (pending) {
       pending = false;
       restoreCssSmoothScroll();
@@ -514,8 +581,9 @@
     que.push({
       x: left,
       y: top,
-      lastX: left < 0 ? 0.99 : -0.99,
-      lastY: top < 0 ? 0.99 : -0.99,
+      // Float progress cursors — device-pixel apply lives in applyScrollSmooth.
+      lastX: 0,
+      lastY: 0,
       start: now(),
     });
     // Bound impulse queue so rapid notches on heavy pages don't O(n) explode
@@ -543,8 +611,10 @@
         let position = finished ? 1 : elapsed / options.animationTime;
         if (options.pulseAlgorithm) position = pulse(position);
 
-        const x = (item.x * position - item.lastX) >> 0;
-        const y = (item.y * position - item.lastY) >> 0;
+        // Keep float frame deltas; >> 0 quantized badly under page zoom ≠ 100%
+        // (CSS px ≠ device px). applyScrollSmooth snaps to whole device pixels.
+        const x = item.x * position - item.lastX;
+        const y = item.y * position - item.lastY;
         dx += x;
         dy += y;
         item.lastX += x;
@@ -556,13 +626,14 @@
         }
       }
 
-      applyScroll(elem, dx, dy);
+      applyScrollSmooth(elem, dx, dy);
 
       if (gen !== animGen) return;
 
       if (que.length) {
         requestFrame(step);
       } else {
+        flushScrollRemainder(elem);
         pending = false;
         restoreCssSmoothScroll();
       }
@@ -1274,6 +1345,11 @@
         /* ignore */
       }
     }
+    if (autoScroll.scroller) {
+      flushScrollRemainder(autoScroll.scroller);
+    } else {
+      clearScrollRemainder();
+    }
     if (autoScroll.marker && autoScroll.marker.parentNode) {
       autoScroll.marker.parentNode.removeChild(autoScroll.marker);
     }
@@ -1317,7 +1393,7 @@
     const tick = () => {
       if (!autoScroll) return;
       const { vx, vy, scroller: sc } = autoScroll;
-      if (vx || vy) applyScroll(sc, vx, vy);
+      if (vx || vy) applyScrollSmooth(sc, vx, vy);
       // Keep rAF only while autoscroll mode is on (mousemove updates vx/vy)
       autoScroll.raf = requestFrame(tick);
     };
